@@ -27,7 +27,8 @@ chunking:
   min_tokens: 30
 
 generation:
-  model: "gpt-4o"
+  provider: "gemini"   # openai | anthropic | gemini
+  model: "gemini-3.5-flash-lite"
   max_tokens: 2048
   temperature: 0.1
 

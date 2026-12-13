@@ -44,7 +44,9 @@ export default function SourcesPanel({ sources, citationReport }) {
             <div className="source-path">{src.section_path}</div>
           </div>
           <div className="source-score">
-            {(src.relevance_score * 100).toFixed(1)}%
+            {typeof src.relevance_score === "number" && !Number.isNaN(src.relevance_score)
+              ? `score ${src.relevance_score.toFixed(2)}`
+              : "—"}
           </div>
         </div>
       ))}

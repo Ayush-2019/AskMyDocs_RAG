@@ -23,33 +23,32 @@ logger = logging.getLogger(__name__)
 
 
 # LLM-as-judge for faithfulness and correctness
+_JUDGE_SYSTEM = (
+    "You are an evaluation judge. Rate the quality on a scale of 1-5. "
+    "Respond with ONLY a JSON object: {\"score\": N, \"reason\": \"...\"}"
+)
+
+
 def _llm_judge(prompt: str) -> float:
     """
-    Call OpenAI to judge answer quality on a 1-5 scale.
+    Call the configured LLM provider to judge answer quality on a 1-5 scale.
     Returns a normalized score between 0.0 and 1.0.
+
+    The provider and model are selected from the `generation:` block of
+    config.yaml, via the shared factory in src.generator (same switch as
+    answer generation).
     """
     try:
-        from openai import OpenAI
-        client = OpenAI()
-        response = client.chat.completions.create(
-            model="gpt-4o",
+        from src.generator import llm_complete
+
+        text = llm_complete(
+            _JUDGE_SYSTEM,
+            prompt,
             max_tokens=256,
             temperature=0.0,
-            response_format={"type": "json_object"},
-            messages=[
-                {
-                    "role": "system",
-                    "content": (
-                        "You are an evaluation judge. Rate the quality on a scale of 1-5. "
-                        "Respond with ONLY a JSON object: {\"score\": N, \"reason\": \"...\"}"
-                    )
-                },
-                {"role": "user", "content": prompt},
-            ],
-        )
-        text = response.choices[0].message.content.strip()
-        
-        # Parse the JSON response
+        ).strip()
+
+        # Parse the JSON response (strip code fences some providers add)
         import re
         text = re.sub(r"```json\s*", "", text)
         text = re.sub(r"```\s*", "", text)

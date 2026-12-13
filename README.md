@@ -18,7 +18,7 @@ A production-grade RAG (Retrieval-Augmented Generation) system with hybrid retri
 └──────────────┘     └──────────────┘     └──────────────┘
                                                    │
                      ┌──────────────┐     ┌────────▼───────┐
-                     │   Citation    │◀────│    Claude      │
+                     │   Citation    │◀────│      LLM       │
                      │  Validation   │     │   Generation   │
                      └──────┬───────┘     └──────────────  ┘
                             │
@@ -39,7 +39,7 @@ A production-grade RAG (Retrieval-Augmented Generation) system with hybrid retri
 
 4. **Reranking** — The top ~30 RRF candidates are re-scored by a cross-encoder (`ms-marco-MiniLM-L-12-v2`) that attends across both query and passage. This narrows to the top 8 most relevant chunks.
 
-5. **Generation** — Claude receives the ranked chunks as numbered `[Source N]` blocks with a strict citation prompt. Every factual claim must reference a source.
+5. **Generation** — The configured LLM (provider + model selected in `config.yaml`; OpenAI, Anthropic, or Gemini) receives the ranked chunks as numbered `[Source N]` blocks with a strict citation prompt. Every factual claim must reference a source.
 
 6. **Validation** — A post-generation validator checks that all `[Source N]` references point to real sources and that most sentences carry citations. Invalid responses are flagged.
 
@@ -61,7 +61,7 @@ ask-my-docs/
 │   ├── indexer.py               # Embedding (sentence-transformers) + BM25 index
 │   ├── retriever.py             # Parallel vector+BM25 search, RRF fusion
 │   ├── reranker.py              # Cross-encoder second-stage reranking
-│   ├── generator.py             # Citation-enforced Claude generation + validation
+│   ├── generator.py             # Provider-agnostic citation-enforced generation + validation
 │   ├── pipeline.py              # Orchestrator: ingest + ask (wires all stages)
 │   └── api.py                   # FastAPI HTTP interface
 │
@@ -101,7 +101,7 @@ retriever.py ─▶ (calls db.vector_search + indexer.bm25_index → RRF fusion)
     │
 reranker.py ──▶ (cross-encoder re-scores retriever output)
     │
-generator.py ─▶ (builds prompt from reranked chunks → calls Claude → validates)
+generator.py ─▶ (builds prompt from reranked chunks → calls configured LLM provider → validates)
     │
 pipeline.py ──▶ (orchestrates: ingest calls ingest→indexer; ask calls retriever→reranker→generator)
     │
@@ -122,7 +122,10 @@ from src.pipeline import pipeline     # the main orchestrator
 ### Prerequisites
 - Python 3.11+
 - Docker and Docker Compose
-- An Anthropic API key ([get one here](https://console.anthropic.com/))
+- An API key for your chosen LLM provider (set `generation.provider` in `config.yaml`):
+  - **Gemini** (default) — [get a key](https://ai.google.dev/) → `GEMINI_API_KEY`
+  - **OpenAI** — [get a key](https://platform.openai.com/) → `OPENAI_API_KEY`
+  - **Anthropic** — [get a key](https://console.anthropic.com/) → `ANTHROPIC_API_KEY`
 
 ### 1. Clone and install
 
@@ -154,8 +157,12 @@ python scripts/setup_db.py
 
 ### 4. Set your API key
 
+Set the env var that matches `generation.provider` in `config.yaml` (default: Gemini):
+
 ```bash
-export ANTHROPIC_API_KEY="sk-ant-..."
+export GEMINI_API_KEY="..."         # provider: gemini (default)
+# export OPENAI_API_KEY="sk-..."    # provider: openai
+# export ANTHROPIC_API_KEY="sk-ant-..."  # provider: anthropic
 ```
 
 ### 5. Ingest your documents
@@ -219,7 +226,7 @@ The workflow at `.github/workflows/rag-eval.yml` runs automatically on PRs that 
 5. Uploads results as a CI artifact (retained for 90 days)
 6. Checks quality gates — **blocks merge** if any threshold fails
 
-To enable: add `ANTHROPIC_API_KEY` as a repository secret in GitHub Settings > Secrets.
+To enable: add the API key for your configured provider (`GEMINI_API_KEY`, `OPENAI_API_KEY`, or `ANTHROPIC_API_KEY`) as a repository secret in GitHub Settings > Secrets. The workflow passes all three through; only the one matching `generation.provider` needs to be set. The eval LLM-judge uses the same provider and model as generation.
 
 ### Quality Thresholds (configurable in `config.yaml`)
 
@@ -240,8 +247,23 @@ All parameters live in `config.yaml`. Override any value via environment variabl
 # Pattern: ASKMYDOCS_SECTION__KEY=value
 export ASKMYDOCS_DATABASE__HOST=my-prod-host
 export ASKMYDOCS_RETRIEVAL__VECTOR_TOP_K=50
-export ASKMYDOCS_GENERATION__MODEL=claude-sonnet-4-6
+export ASKMYDOCS_GENERATION__PROVIDER=openai
+export ASKMYDOCS_GENERATION__MODEL=gpt-4o
 ```
+
+### LLM provider
+
+The `generation:` block selects both the provider and the model:
+
+```yaml
+generation:
+  provider: "gemini"        # openai | anthropic | gemini
+  model: "gemini-2.5-flash"
+```
+
+Each provider reads its key from the matching env var — `OPENAI_API_KEY`,
+`ANTHROPIC_API_KEY`, or `GEMINI_API_KEY`. The eval LLM-judge
+(`eval/run_eval.py`) uses this same provider and model.
 
 
 ## Production Upgrade Path

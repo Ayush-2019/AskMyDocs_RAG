@@ -1,8 +1,13 @@
 """
 Citation-enforced generation layer.
 
-Builds a prompt with numbered source chunks, calls the OpenAI API,
+Builds a prompt with numbered source chunks, calls the configured LLM provider,
 and validates that every factual claim in the response references a source.
+
+The provider and model are both selected from the `generation:` block of
+config.yaml (via ``settings.generation``). Supported providers: openai,
+anthropic, gemini. Each reads its API key from the matching env var
+(OPENAI_API_KEY / ANTHROPIC_API_KEY / GEMINI_API_KEY).
 """
 
 from __future__ import annotations
@@ -12,28 +17,115 @@ import logging
 import os
 import re
 
-from openai import OpenAI
-
 from src.config import settings
 from src.models import CitationReport, ScoredChunk
 
-load_dotenv() 
+load_dotenv()
 
 
 logger = logging.getLogger(__name__)
 
 
 # ---------------------------------------------------------------------------
-# OpenAI client (uses OPENAI_API_KEY env var)
+# Provider factory
 # ---------------------------------------------------------------------------
-def _get_client() -> OpenAI:
-    api_key = os.environ.get("OPENAI_API_KEY")
+# Each supported provider reads its key from the matching env var. SDKs are
+# imported lazily inside each branch so you only need the one you configure.
+_ENV_VAR = {
+    "openai": "OPENAI_API_KEY",
+    "anthropic": "ANTHROPIC_API_KEY",
+    "gemini": "GEMINI_API_KEY",
+}
+
+
+def _require_key(provider: str) -> str:
+    env_var = _ENV_VAR[provider]
+    api_key = os.environ.get(env_var)
     if not api_key:
         raise EnvironmentError(
-            "OPENAI_API_KEY environment variable is required. "
-            "Get one at https://platform.openai.com/"
+            f"{env_var} environment variable is required for generation.provider "
+            f"'{provider}'."
         )
-    return OpenAI(api_key=api_key)
+    return api_key
+
+
+def llm_complete(
+    system: str,
+    user: str,
+    *,
+    max_tokens: int,
+    temperature: float,
+    model: str | None = None,
+) -> str:
+    """
+    Call the configured LLM provider with a system + user message and return the
+    response text. Provider and (by default) model come from ``settings.generation``.
+
+    This is the single dispatch point used by both answer generation and the
+    eval LLM-judge, so the provider switch lives in exactly one place.
+    """
+    provider = settings.generation.provider.lower()
+    if provider not in _ENV_VAR:
+        raise ValueError(
+            f"Unknown generation.provider: {provider!r}. "
+            f"Expected one of: {', '.join(_ENV_VAR)}."
+        )
+    model = model or settings.generation.model
+    api_key = _require_key(provider)
+
+    if provider == "openai":
+        from openai import OpenAI
+
+        client = OpenAI(api_key=api_key)
+        response = client.chat.completions.create(
+            model=model,
+            max_tokens=max_tokens,
+            temperature=temperature,
+            messages=[
+                {"role": "system", "content": system},
+                {"role": "user", "content": user},
+            ],
+        )
+        text = response.choices[0].message.content or ""
+
+    elif provider == "anthropic":
+        import anthropic
+
+        client = anthropic.Anthropic(api_key=api_key)
+        # NOTE: the newest Claude models reject a non-default `temperature`
+        # (400). If you point this provider at such a model, drop `temperature`
+        # here. The default provider is Gemini, so this is not hit by default.
+        response = client.messages.create(
+            model=model,
+            max_tokens=max_tokens,
+            temperature=temperature,
+            system=system,
+            messages=[{"role": "user", "content": user}],
+        )
+        text = "".join(
+            block.text for block in response.content if block.type == "text"
+        )
+
+    else:  # gemini
+        from google import genai
+        from google.genai import types
+
+        client = genai.Client(api_key=api_key)
+        response = client.models.generate_content(
+            model=model,
+            contents=user,
+            config=types.GenerateContentConfig(
+                system_instruction=system,
+                max_output_tokens=max_tokens,
+                temperature=temperature,
+            ),
+        )
+        text = response.text or ""
+
+    logger.info(
+        f"Generated via provider={provider} model={model}: {len(text)} chars"
+    )
+    return text
 
 
 # ---------------------------------------------------------------------------
@@ -56,8 +148,8 @@ FORMATTING RULES:
 - Keep answers concise but complete."""
 
 
-def build_prompt(query: str, chunks: list[ScoredChunk]) -> list[dict]:
-    """Build the messages array for the OpenAI API call, including the system prompt."""
+def _build_user_message(query: str, chunks: list[ScoredChunk]) -> str:
+    """Build the numbered-source user message (provider-agnostic)."""
     sources_block = "\n\n".join(
         f"[Source {i + 1}] "
         f"(section: {c.chunk.section_path})\n"
@@ -65,16 +157,19 @@ def build_prompt(query: str, chunks: list[ScoredChunk]) -> list[dict]:
         for i, c in enumerate(chunks)
     )
 
-    user_message = (
+    return (
         f"SOURCES:\n{sources_block}\n\n"
         f"QUESTION: {query}\n\n"
         f"Answer the question using only the sources above. "
         f"Cite every claim with [Source N]."
     )
 
+
+def build_prompt(query: str, chunks: list[ScoredChunk]) -> list[dict]:
+    """Build a [system, user] messages array including the system prompt."""
     return [
         {"role": "system", "content": SYSTEM_PROMPT},
-        {"role": "user", "content": user_message}
+        {"role": "user", "content": _build_user_message(query, chunks)},
     ]
 
 
@@ -82,31 +177,25 @@ def build_prompt(query: str, chunks: list[ScoredChunk]) -> list[dict]:
 # LLM call
 # ---------------------------------------------------------------------------
 def generate_answer(query: str, chunks: list[ScoredChunk]) -> str:
-    """Call the OpenAI API with the RAG prompt and return the response text."""
+    """Call the configured LLM provider with the RAG prompt and return the answer."""
     if not chunks:
         return (
             "I don't have enough information in the provided documents "
             "to answer this question."
         )
 
-    client = _get_client()
-    messages = build_prompt(query, chunks)
+    user_message = _build_user_message(query, chunks)
 
-    response = client.chat.completions.create(
-        model=settings.generation.model,
+    answer = llm_complete(
+        SYSTEM_PROMPT,
+        user_message,
         max_tokens=settings.generation.max_tokens,
         temperature=settings.generation.temperature,
-        messages=messages,
     )
 
-    answer = response.choices[0].message.content
     if not answer:
         return "I don't have enough information in the provided documents to answer this question."
 
-    logger.info(
-        f"Generated answer: {len(answer)} chars, "
-        f"tokens used: {response.usage.prompt_tokens}+{response.usage.completion_tokens}"
-    )
     return answer
 
 

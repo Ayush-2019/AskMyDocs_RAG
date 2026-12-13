@@ -35,7 +35,7 @@ The full pipeline is implemented end to end and runs locally:
 ```bash
 docker-compose up -d
 python scripts/setup_db.py
-export OPENAI_API_KEY=...        # generation + eval judge (see note below)
+export GEMINI_API_KEY=...        # generation + eval judge (default provider; see config.yaml)
 python scripts/ingest_docs.py --path docs/
 uvicorn src.api:app --reload --port 8000
 ```
@@ -48,12 +48,13 @@ These are real inconsistencies in the current code. They're documented here rath
 silently "fixed" — confirm the intended direction before changing anything, since the
 right fix depends on which LLM provider this project is meant to standardize on.
 
-1. **Provider mismatch (Anthropic vs OpenAI).** `README.md`, the architecture diagram,
-   and `requirements.txt` reference Anthropic/Claude, but `src/generator.py` and
-   `eval/run_eval.py` actually import and call the **OpenAI** client (`from openai import
-   OpenAI`). A clean `pip install -r requirements.txt` would also fail at runtime
-   because `openai` and `python-dotenv` are imported but not listed. **Decision needed:**
-   standardize on one provider, then align the README, requirements, and config.
+1. ✅ **RESOLVED — Provider is now config-selectable.** `src/generator.py` has a small
+   factory (`llm_complete`) that reads `generation.provider` + `generation.model` from
+   `config.yaml` and dispatches to **openai | anthropic | gemini**, reading the key from
+   the matching env var (`OPENAI_API_KEY` / `ANTHROPIC_API_KEY` / `GEMINI_API_KEY`). The
+   eval judge in `eval/run_eval.py` reuses the same factory. Default is `gemini` /
+   `gemini-2.5-flash`. `requirements.txt` now lists all three SDKs + `python-dotenv`, and
+   README/CI are aligned.
 2. **Generation model name drift.** `config.yaml` sets `generation.model: gpt-4o` while
    the `GenerationConfig` default in `src/config.py` is `gpt-4.1-mini`. The YAML wins at
    runtime; the default is dead but misleading.
@@ -66,8 +67,6 @@ right fix depends on which LLM provider this project is meant to standardize on.
 
 ## Suggested next steps
 
-- Resolve item #1 (provider) — it's the highest-leverage fix and unblocks a reproducible
-  install.
 - Grow `eval/golden.json` toward the 50+ cases its own metadata targets.
 - Add a `/upload` path test to the eval set now that the frontend uses it.
 

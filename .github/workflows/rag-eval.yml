@@ -35,6 +35,11 @@ jobs:
       ASKMYDOCS_DATABASE__NAME: askmydocs
       ASKMYDOCS_DATABASE__USER: postgres
       ASKMYDOCS_DATABASE__PASSWORD: postgres
+      # Provider is chosen in config.yaml (generation.provider). Pass all three
+      # keys from secrets so CI works whichever provider is configured; only the
+      # key for the selected provider needs to actually be set.
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+      OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
       ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
 
     steps:

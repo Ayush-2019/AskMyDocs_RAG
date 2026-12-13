@@ -19,7 +19,7 @@ Make sure the backend is running first:
 # In the project root
 docker-compose up -d
 python scripts/setup_db.py
-export ANTHROPIC_API_KEY="sk-ant-..."
+export GEMINI_API_KEY="..."   # or the key matching generation.provider in config.yaml
 uvicorn src.api:app --reload
 ```
 

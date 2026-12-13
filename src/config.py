@@ -72,7 +72,8 @@ class ChunkingConfig:
 
 @dataclass
 class GenerationConfig:
-    model: str = "gpt-4.1-mini"
+    provider: str = "gemini"  # openai | anthropic | gemini
+    model: str = "gemini-2.5-flash"
     max_tokens: int = 2048
     temperature: float = 0.1
 
